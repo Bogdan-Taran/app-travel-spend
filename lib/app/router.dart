@@ -5,6 +5,8 @@ import '../presentation/auth_pages.dart';
 import '../presentation/trips_pages.dart';
 import '../presentation/trip_pages.dart';
 import '../presentation/forms.dart';
+import '../presentation/exchange_page.dart';
+import '../presentation/cover_page.dart';
 import '../presentation/settings_pages.dart';
 
 GoRouter createRouter({required bool started}) => GoRouter(
@@ -96,6 +98,15 @@ GoRouter createRouter({required bool started}) => GoRouter(
       path: '/trips/:id/settings',
       builder: (ctx, state) =>
           SettingsPage(tripId: state.pathParameters['id']!),
+    ),
+    GoRoute(
+      path: '/trips/:id/cover',
+      builder: (ctx, state) => CoverPage(tripId: state.pathParameters['id']!),
+    ),
+    GoRoute(
+      path: '/trips/:id/exchanges',
+      builder: (ctx, state) =>
+          ExchangePage(tripId: state.pathParameters['id']!),
     ),
     GoRoute(
       path: '/trips/:id/rates',

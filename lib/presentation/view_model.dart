@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:dio/dio.dart';
+import 'package:uuid/uuid.dart';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -22,6 +25,7 @@ class TravelState {
   final String owner;
   final bool ready, syncing, offline;
   final String profileCurrency;
+  final String language, theme, iconTheme;
   final String? error;
   const TravelState({
     this.ledger = const LedgerSnapshot([], []),
@@ -31,6 +35,9 @@ class TravelState {
     this.offline = false,
     this.error,
     this.profileCurrency = 'RUB',
+    this.language = 'ru',
+    this.theme = 'system',
+    this.iconTheme = 'outline',
   });
   TravelState copy({
     LedgerSnapshot? ledger,
@@ -40,6 +47,9 @@ class TravelState {
     bool? offline,
     String? error,
     String? profileCurrency,
+    String? language,
+    String? theme,
+    String? iconTheme,
   }) => TravelState(
     ledger: ledger ?? this.ledger,
     owner: owner ?? this.owner,
@@ -48,6 +58,9 @@ class TravelState {
     offline: offline ?? this.offline,
     error: error,
     profileCurrency: profileCurrency ?? this.profileCurrency,
+    language: language ?? this.language,
+    theme: theme ?? this.theme,
+    iconTheme: iconTheme ?? this.iconTheme,
   );
 }
 
@@ -105,11 +118,19 @@ class TravelViewModel extends Notifier<TravelState>
         await store.meta(api.owner, 'base_currency') ??
         api.session?['base_currency'] as String? ??
         'RUB';
+    Future<String> appearance(String key, String fallback) async =>
+        await store.meta(api.owner, 'pending_appearance:$key') ??
+        (profile.isEmpty ? null : profile.first.data[key]?.toString()) ??
+        await store.meta(api.owner, key) ??
+        fallback;
     state = state.copy(
       ledger: ledger,
       owner: api.owner,
       ready: true,
       profileCurrency: currency,
+      language: await appearance('language', 'ru'),
+      theme: await appearance('theme', 'system'),
+      iconTheme: await appearance('icon_theme', 'outline'),
     );
   }
 
@@ -180,10 +201,127 @@ class TravelViewModel extends Notifier<TravelState>
     await reload();
   }
 
+  Future<void> setCoverPhoto(String trip, String encoded) async {
+    final owner = state.owner;
+    await store.putMeta(owner, 'cover:$trip', encoded);
+    await store.putMeta(
+      owner,
+      'pending_cover:$trip',
+      jsonEncode({'id': const Uuid().v4(), 'bytes': encoded}),
+    );
+    await reload();
+    unawaited(sync());
+  }
+
+  Future<void> setCoverPreset(String trip, String? id) async {
+    await removePreference('cover:$trip');
+    await removePreference('cover_asset:$trip');
+    await removePreference('pending_cover:$trip');
+    await save('trip', {'cover_id': id}, id: trip);
+  }
+
+  Future<String?> coverPhoto(String trip) =>
+      store.meta(state.owner, 'cover:$trip');
+  Future<void> syncCovers() async {
+    final owner = api.owner;
+    final rows = await store.db.query(
+      'metadata',
+      where: 'owner=? AND key LIKE ?',
+      whereArgs: [owner, 'pending_cover:%'],
+    );
+    for (final row in rows) {
+      final key = row['key'] as String;
+      final trip = key.substring('pending_cover:'.length);
+      final item = Map<String, dynamic>.from(
+        jsonDecode(row['value'] as String) as Map,
+      );
+      await api.request('GET', '/me');
+      await api.dio.post(
+        '/trips/$trip/cover-assets',
+        data: base64Decode(item['bytes']),
+        options: Options(
+          headers: {
+            'Authorization': 'Bearer ${api.session!['access_token']}',
+            'Idempotency-Key': item['id'],
+            'Content-Type': 'application/octet-stream',
+          },
+        ),
+      );
+      final current = await store.meta(owner, key);
+      if (current != row['value']) continue;
+      await store.save(owner, 'trip', {'cover_id': item['id']}, id: trip);
+      await store.putMeta(owner, 'cover_asset:$trip', item['id']);
+      await store.db.delete(
+        'metadata',
+        where: 'owner=? AND key=? AND value=?',
+        whereArgs: [owner, key, row['value']],
+      );
+    }
+    if (rows.isNotEmpty) await engine.sync();
+    final ledger = await store.load(owner);
+    for (final trip in ledger.of('trip', includeArchived: true)) {
+      final cover = trip.text('cover_id');
+      if (!RegExp(r'^[0-9a-fA-F-]{36}$').hasMatch(cover)) {
+        if (await store.meta(owner, 'pending_cover:${trip.id}') == null &&
+            await store.meta(owner, 'cover_asset:${trip.id}') != null) {
+          await store.db.delete(
+            'metadata',
+            where: 'owner=? AND key IN (?,?)',
+            whereArgs: [owner, 'cover:${trip.id}', 'cover_asset:${trip.id}'],
+          );
+        }
+        continue;
+      }
+      if (await store.meta(owner, 'cover_asset:${trip.id}') == cover) continue;
+      if (await store.meta(owner, 'pending_cover:${trip.id}') != null) continue;
+      try {
+        final result = await api.dio.get<List<int>>(
+          '/trips/${trip.id}/cover-assets/$cover',
+          options: Options(
+            responseType: ResponseType.bytes,
+            headers: {
+              'Authorization': 'Bearer ${api.session!['access_token']}',
+            },
+          ),
+        );
+        if (result.data != null) {
+          await store.putMeta(
+            owner,
+            'cover:${trip.id}',
+            base64Encode(result.data!),
+          );
+          await store.putMeta(owner, 'cover_asset:${trip.id}', cover);
+        }
+      } catch (_) {
+        /* retry when the connection returns */
+      }
+    }
+  }
+
+  Future<void> setAppearance(String key, String value) async {
+    await store.putMeta(state.owner, key, value);
+    if (api.authenticated) {
+      await store.putMeta(state.owner, 'pending_appearance:$key', value);
+    }
+    await reload();
+    unawaited(sync());
+  }
+
   Future<void> sync() async {
     if (!api.authenticated || state.syncing || !state.ready) return;
     state = state.copy(syncing: true);
     try {
+      for (final key in ['language', 'theme', 'icon_theme']) {
+        final value = await store.meta(api.owner, 'pending_appearance:$key');
+        if (value != null) {
+          await api.request('PATCH', '/me/preferences', data: {key: value});
+          await store.db.delete(
+            'metadata',
+            where: 'owner=? AND key=? AND value=?',
+            whereArgs: [api.owner, 'pending_appearance:$key', value],
+          );
+        }
+      }
       final preference = await store.meta(
         api.owner,
         'pending_profile_currency',
@@ -210,6 +348,7 @@ class TravelViewModel extends Notifier<TravelState>
         });
       }
       await engine.sync();
+      await syncCovers();
       final current = await store.load(api.owner);
       final pendingTrips = current
           .of('expense')
@@ -302,6 +441,22 @@ class TravelViewModel extends Notifier<TravelState>
 
   Future<void> importGuest() async {
     await store.importGuest(api.owner);
+    final photos = await store.db.query(
+      'metadata',
+      where: 'owner=? AND key LIKE ?',
+      whereArgs: ['guest', 'pending_cover:%'],
+    );
+    for (final row in photos) {
+      final key = row['key'] as String;
+      final trip = key.substring('pending_cover:'.length);
+      if (await store.meta(api.owner, key) == null &&
+          await store.meta(api.owner, 'cover_asset:$trip') == null) {
+        await store.putMeta(api.owner, key, row['value'] as String);
+        final image = await store.meta('guest', 'cover:$trip');
+        if (image != null) await store.putMeta(api.owner, 'cover:$trip', image);
+      }
+    }
+
     await reload();
     await sync();
   }

@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import '../core/theme.dart';
 import 'view_model.dart';
 import 'widgets.dart';
+import 'preferences.dart';
 
 class TripsPage extends ConsumerStatefulWidget {
   const TripsPage({super.key});
@@ -50,7 +51,7 @@ class _TripsPageState extends ConsumerState<TripsPage> {
                           ],
                         ),
                         const SizedBox(height: 24),
-                        const Text(
+                        const UiText(
                           'Мои путешествия',
                           style: TextStyle(
                             fontSize: 28,
@@ -58,7 +59,7 @@ class _TripsPageState extends ConsumerState<TripsPage> {
                             color: Colors.white,
                           ),
                         ),
-                        const Text(
+                        const UiText(
                           'Все расходы в одном месте',
                           style: TextStyle(color: Colors.white),
                         ),
@@ -81,9 +82,9 @@ class _TripsPageState extends ConsumerState<TripsPage> {
                           segments: const [
                             ButtonSegment(
                               value: false,
-                              label: Text('Активные'),
+                              label: UiText('Активные'),
                             ),
-                            ButtonSegment(value: true, label: Text('Архив')),
+                            ButtonSegment(value: true, label: UiText('Архив')),
                           ],
                           selected: {archived},
                           onSelectionChanged: (v) =>
@@ -149,8 +150,11 @@ class _TripsPageState extends ConsumerState<TripsPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              const Expanded(
-                                child: Tropical(child: SizedBox.expand()),
+                              Expanded(
+                                child: Tropical(
+                                  tripId: trip.id,
+                                  child: const SizedBox.expand(),
+                                ),
                               ),
                               Padding(
                                 padding: const EdgeInsets.all(16),
@@ -187,7 +191,7 @@ class _TripsPageState extends ConsumerState<TripsPage> {
                                     if (expenses.any(
                                       (e) => e.converted == null,
                                     ))
-                                      const Text(
+                                      const UiText(
                                         'Итог неполный · есть расходы без курса',
                                         style: TextStyle(
                                           color: AppColors.warning,
@@ -221,7 +225,7 @@ class _TripsPageState extends ConsumerState<TripsPage> {
           : FloatingActionButton.extended(
               onPressed: () => context.push('/trip/new'),
               icon: const Icon(Icons.add),
-              label: const Text('Новое путешествие'),
+              label: const UiText('Новое путешествие'),
             ),
     );
   }

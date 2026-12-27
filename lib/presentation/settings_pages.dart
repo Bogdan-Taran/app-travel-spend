@@ -8,6 +8,7 @@ import '../data/local_store.dart';
 import '../data/api_client.dart';
 import 'view_model.dart';
 import 'widgets.dart';
+import 'preferences.dart';
 
 class CategoriesPage extends ConsumerStatefulWidget {
   const CategoriesPage({super.key});
@@ -38,7 +39,7 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage> {
             onChanged: (v) => setState(() => search = v),
           ),
           SwitchListTile(
-            title: const Text('Показывать архивные'),
+            title: const UiText('Показывать архивные'),
             value: archive,
             onChanged: (v) => setState(() => archive = v),
           ),
@@ -85,6 +86,11 @@ class SettingsPage extends ConsumerWidget {
                   '${dateLabel(trip.text('start_date'))} — ${dateLabel(trip.text('end_date'))}',
             ),
             MenuTile(
+              'Обложка путешествия',
+              icon: Icons.photo_outlined,
+              onTap: () => context.push('/trips/${trip.id}/cover'),
+            ),
+            MenuTile(
               'Название, даты и часовой пояс',
               icon: Icons.edit_outlined,
               onTap: () => context.push('/trip/${trip.id}/edit'),
@@ -94,6 +100,11 @@ class SettingsPage extends ConsumerWidget {
               icon: Icons.public,
               subtitle: trip.text('base_currency', 'RUB'),
               onTap: () => context.push('/trips/${trip.id}/base-currency'),
+            ),
+            MenuTile(
+              'Обмены валют',
+              icon: Icons.currency_exchange,
+              onTap: () => context.push('/trips/${trip.id}/exchanges'),
             ),
             MenuTile(
               'Мои курсы обмена',
@@ -139,7 +150,7 @@ class SettingsPage extends ConsumerWidget {
               'Справочные курсы предоставляет сервер TravelSpend. Ручные курсы доступны офлайн.',
               icon: Icons.public,
             ),
-            Text(
+            UiText(
               'Путешествия · Расходы · Участники\nFlutter · Android · iOS · Web',
             ),
           ],
@@ -152,11 +163,7 @@ class SettingsPage extends ConsumerWidget {
         body: PageBody(
           maxWidth: 600,
           children: [
-            const MenuTile(
-              'Язык интерфейса',
-              icon: Icons.language,
-              subtitle: 'Русский',
-            ),
+            const PreferenceControls(),
             const MenuTile(
               'Размер текста',
               icon: Icons.text_fields,
@@ -368,7 +375,7 @@ class _ConflictPageState extends ConsumerState<ConflictPage> {
     if (rows.isEmpty) {
       return const AppPage(
         title: 'Изменения',
-        body: Center(child: Text('Изменение уже обработано')),
+        body: Center(child: UiText('Изменение уже обработано')),
       );
     }
     final row = rows.first,
@@ -584,8 +591,8 @@ class _RatesPageState extends ConsumerState<RatesPage> {
           ),
           SegmentedButton<bool>(
             segments: const [
-              ButtonSegment(value: false, label: Text('Автоматический')),
-              ButtonSegment(value: true, label: Text('Мой курс')),
+              ButtonSegment(value: false, label: UiText('Автоматический')),
+              ButtonSegment(value: true, label: UiText('Мой курс')),
             ],
             selected: {manual},
             onSelectionChanged: (v) => setState(() => manual = v.first),
@@ -734,10 +741,10 @@ class _BaseCurrencyPageState extends ConsumerState<BaseCurrencyPage> {
           ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
-            title: const Text(
+            title: const UiText(
               'Разрешить автоматический пересчёт ручных курсов',
             ),
-            subtitle: const Text(
+            subtitle: const UiText(
               'Новый курс заменит ручной в истории этой поездки',
             ),
             value: allowAuto,

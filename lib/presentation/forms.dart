@@ -6,12 +6,15 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:decimal/decimal.dart';
+import 'package:uuid/uuid.dart';
 import 'package:timezone/timezone.dart' as tz;
 
 import '../core/theme.dart';
 import '../domain/models.dart';
 import 'view_model.dart';
+import 'exchange_page.dart';
 import 'widgets.dart';
+import 'preferences.dart';
 
 const zones = {
   'Asia/Bangkok': 'Бангкок · UTC+7',
@@ -24,6 +27,20 @@ const zones = {
   'America/New_York': 'Нью-Йорк',
   'UTC': 'UTC',
 };
+String zoneLabel(String key, String label, DateTime day) {
+  if (label.contains('UTC') || key == 'UTC') return label;
+  final offset = tz.TZDateTime(
+    tz.getLocation(key),
+    day.year,
+    day.month,
+    day.day,
+    12,
+  ).timeZoneOffset;
+  final sign = offset.isNegative ? '-' : '+';
+  final minutes = offset.inMinutes.abs();
+  return '$label · UTC$sign${minutes ~/ 60}${minutes % 60 == 0 ? '' : ':${(minutes % 60).toString().padLeft(2, '0')}'}';
+}
+
 DateTime tripToday(TravelRecord trip) {
   try {
     return tz.TZDateTime.now(tz.getLocation(trip.text('timezone', 'UTC')));
@@ -81,14 +98,12 @@ class _TripFormState extends ConsumerState<TripForm> {
                   'Название',
                   child: TextFormField(
                     controller: name,
-                    maxLength: 200,
+                    maxLength: 100,
                     textCapitalization: TextCapitalization.sentences,
                     decoration: const InputDecoration(
                       hintText: 'Например, Тай и Филиппины',
                     ),
-                    validator: (v) => v == null || v.trim().isEmpty
-                        ? 'Назовите путешествие'
-                        : null,
+                    validator: (v) => validateName(v),
                   ),
                 ),
                 Row(
@@ -160,7 +175,7 @@ class _TripFormState extends ConsumerState<TripForm> {
                         .map(
                           (e) => DropdownMenuItem(
                             value: e.key,
-                            child: Text(e.value),
+                            child: Text(zoneLabel(e.key, e.value, start)),
                           ),
                         )
                         .toList(),
@@ -177,7 +192,9 @@ class _TripFormState extends ConsumerState<TripForm> {
                       ? 'Создать путешествие'
                       : 'Сохранить изменения',
                   onPressed: () async {
-                    if (!form.currentState!.validate()) return;
+                    if (!form.currentState!.validate()) {
+                      throw const FormatException('Проверьте выделенные поля');
+                    }
                     final id = await ref.read(ledgerProvider.notifier).save(
                       'trip',
                       {
@@ -250,6 +267,10 @@ class _ExpenseFormState extends ConsumerState<ExpenseForm> {
   Set<String> participants = {};
   bool manual = false, initialized = false, dirty = false, loadingDraft = true;
   Json? quote;
+  String inputMode = 'simple';
+  Map<String, String> shares = {};
+  List<Json> items = [];
+  Map<String, String> exchangeParts = {};
   Timer? draftTimer;
   TravelRecord? original;
   @override
@@ -279,6 +300,16 @@ class _ExpenseFormState extends ConsumerState<ExpenseForm> {
         old?.participants.toSet() ??
         s.ledger.of('participant', tripId: trip.id).map((p) => p.id).toSet();
     manual = old?.text('rate_mode') == 'manual';
+    inputMode = old?.text('input_mode', 'simple') ?? 'simple';
+    shares = {
+      for (final row in rowsOf(old, 'allocations'))
+        row['participant_id'].toString(): row['amount'].toString(),
+    };
+    items = rowsOf(old, 'items');
+    exchangeParts = {
+      for (final row in rowsOf(old, 'exchange_parts'))
+        row['exchange_id'].toString(): row['amount'].toString(),
+    };
     if (old == null) {
       final prefs = s.ledger
           .of('exchange_preference', tripId: trip.id)
@@ -301,6 +332,12 @@ class _ExpenseFormState extends ConsumerState<ExpenseForm> {
       date = DateTime.parse(d['date']);
       participants = Set<String>.from(d['participants']);
       manual = d['manual'];
+      inputMode = d['input_mode'] ?? 'simple';
+      shares = Map<String, String>.from(d['shares'] ?? {});
+      items = (d['items'] as List? ?? [])
+          .map((x) => Map<String, dynamic>.from(x as Map))
+          .toList();
+      exchangeParts = Map<String, String>.from(d['exchange_parts'] ?? {});
       dirty = true;
     }
     if (!manual && currency != trip.text('base_currency', 'RUB')) {
@@ -341,6 +378,10 @@ class _ExpenseFormState extends ConsumerState<ExpenseForm> {
               'date': isoDate(date),
               'participants': participants.toList(),
               'manual': manual,
+              'input_mode': inputMode,
+              'shares': shares,
+              'items': items,
+              'exchange_parts': exchangeParts,
             }),
           );
     });
@@ -362,7 +403,7 @@ class _ExpenseFormState extends ConsumerState<ExpenseForm> {
     if (trip == null) {
       return const AppPage(
         title: 'Путешествие',
-        body: Center(child: Text('Путешествие не найдено')),
+        body: Center(child: UiText('Путешествие не найдено')),
       );
     }
     if (loadingDraft) {
@@ -394,6 +435,183 @@ class _ExpenseFormState extends ConsumerState<ExpenseForm> {
         );
       }
     } catch (_) {}
+    Future<void> saveExpense({bool again = false}) async {
+      if (!form.currentState!.validate() ||
+          people.isNotEmpty && participants.isEmpty && inputMode != 'items') {
+        throw const FormatException('Проверьте выделенные поля и участников');
+      }
+      final allocationRows = <Json>[];
+      if (inputMode == 'items') {
+        if (items.isEmpty) {
+          throw const FormatException('Добавьте хотя бы одну позицию');
+        }
+        var total = Decimal.zero;
+        final ids = <String>{};
+        for (final row in items) {
+          if (row['comment'].toString().trim().isEmpty) {
+            throw const FormatException('Укажите комментарий каждой позиции');
+          }
+          final value = positiveDecimal(row['amount'].toString());
+          if (value.scale > currencyPrecision(currency)) {
+            throw const FormatException('Проверьте точность суммы позиции');
+          }
+          row['amount'] = value.toString();
+          final peopleIds = List<String>.from(row['participant_ids']);
+          if (people.isNotEmpty && peopleIds.isEmpty) {
+            throw const FormatException('Выберите участников позиции');
+          }
+          ids.addAll(peopleIds);
+          total += value;
+        }
+        amount.text = total.toString();
+        participants = ids;
+      }
+      if (inputMode == 'allocation') {
+        if (participants.isEmpty) {
+          throw const FormatException('Добавьте участников');
+        }
+        var total = Decimal.zero;
+        for (final id in participants) {
+          final raw = normalizeDecimal(shares[id] ?? '');
+          final value = Decimal.tryParse(raw);
+          if (value == null ||
+              value < Decimal.zero ||
+              value.scale > currencyPrecision(currency)) {
+            throw const FormatException('Укажите допустимую сумму каждой доли');
+          }
+          total += value;
+          allocationRows.add({
+            'participant_id': id,
+            'amount': value.toString(),
+          });
+        }
+        if (total != positiveDecimal(amount.text)) {
+          throw const FormatException(
+            'Сумма долей должна совпадать с общей суммой',
+          );
+        }
+      }
+      if (isoDate(date).compareTo(isoDate(tripToday(trip))) > 0) {
+        throw const FormatException('Дата расхода не может быть в будущем');
+      }
+      final parsed = positiveDecimal(amount.text);
+      if (parsed.scale > currencyPrecision(currency)) {
+        throw FormatException(
+          'В валюте $currency допустимо знаков после запятой: ${currencyPrecision(currency)}',
+        );
+      }
+      final normalized = parsed.toString();
+      final sameFinancial =
+          original != null &&
+          normalized == Decimal.parse(original!.text('amount')).toString() &&
+          currency == original!.text('currency') &&
+          isoDate(date) == original!.text('expense_date') &&
+          manual == (original!.text('rate_mode') == 'manual') &&
+          (!manual ||
+              normalizeDecimal(rate.text) ==
+                  normalizeDecimal(original!.text('rate')));
+      final hasQuote =
+          quote != null &&
+          DateTime.parse(quote!['expires_at']).isAfter(DateTime.now().toUtc());
+      final oldParts = {
+        for (final row in rowsOf(original, 'exchange_parts'))
+          row['exchange_id'].toString(): Decimal.tryParse(
+            row['amount'].toString(),
+          ),
+      };
+      final exchangeChanged =
+          original == null ||
+          oldParts.length != exchangeParts.length ||
+          exchangeParts.entries.any(
+            (e) =>
+                oldParts[e.key] != Decimal.tryParse(normalizeDecimal(e.value)),
+          );
+      final oldItems = rowsOf(original, 'items');
+      final oldAllocations = rowsOf(original, 'allocations');
+      final detailsChanged =
+          original == null ||
+          inputMode != original!.text('input_mode', 'simple') ||
+          jsonEncode(allocationRows) != jsonEncode(oldAllocations) ||
+          jsonEncode(inputMode == 'items' ? items : <Json>[]) !=
+              jsonEncode(oldItems);
+      final parts = <Json>[];
+      var exchangeTotal = Decimal.zero;
+      for (final entry in exchangeParts.entries) {
+        final exchange = s.ledger.find(entry.key);
+        final value = positiveDecimal(entry.value);
+        if (exchange == null ||
+            exchange.text('to_currency') != currency ||
+            value > exchangeRemaining(s.ledger, exchange, exclude: widget.id)) {
+          throw const FormatException(
+            'Недостаточный остаток или неверная валюта обмена',
+          );
+        }
+        exchangeTotal += value;
+        parts.add({'exchange_id': entry.key, 'amount': value.toString()});
+      }
+      if (parts.isNotEmpty && exchangeTotal != parsed) {
+        throw const FormatException('Распределите всю сумму между обменами');
+      }
+      final data = <String, dynamic>{
+        if (!sameFinancial || exchangeChanged) ...{
+          'amount': normalized,
+          'currency': currency,
+          'exchange_parts': parts,
+          'rate_mode': parts.isNotEmpty
+              ? 'exchange'
+              : currency == base
+              ? 'pending'
+              : manual
+              ? 'manual'
+              : hasQuote
+              ? 'auto'
+              : 'pending',
+          if (currency != base && manual && parts.isEmpty)
+            'rate': positiveRate(rate.text).toString(),
+          if (currency != base && !manual && hasQuote && parts.isEmpty)
+            'quote_id': quote!['id'],
+        },
+        if (detailsChanged) ...{
+          'input_mode': inputMode,
+          'allocations': allocationRows,
+          'items': inputMode == 'items' ? items : <Json>[],
+        },
+        'category_id': category,
+        'expense_date': isoDate(date),
+        'note': note.text.trim(),
+        if (original == null ||
+            participants.length != original!.participants.length ||
+            !participants.containsAll(original!.participants))
+          'participant_ids': participants.toList(),
+      };
+      draftTimer?.cancel();
+      await ref
+          .read(ledgerProvider.notifier)
+          .save('expense', data, id: widget.id, tripId: trip.id);
+      await ref
+          .read(ledgerProvider.notifier)
+          .removePreference('draft:${widget.tripId}:${widget.id ?? 'new'}');
+      if (mounted) {
+        setState(() => dirty = false);
+        if (again) {
+          setState(() {
+            amount.clear();
+            note.clear();
+            shares.clear();
+            items.clear();
+            exchangeParts.clear();
+            original = null;
+            dirty = false;
+          });
+        } else {
+          Router.neglect(
+            this.context,
+            () => this.context.go('/trips/${trip.id}/expenses'),
+          );
+        }
+      }
+    }
+
     return PopScope(
       canPop: !dirty,
       onPopInvokedWithResult: (didPop, result) async {
@@ -420,55 +638,216 @@ class _ExpenseFormState extends ConsumerState<ExpenseForm> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(value: 'simple', label: UiText('Сумма')),
+                      ButtonSegment(value: 'allocation', label: UiText('Доли')),
+                      ButtonSegment(value: 'items', label: UiText('Товары')),
+                    ],
+                    selected: {inputMode},
+                    onSelectionChanged: (v) {
+                      inputMode = v.first;
+                      changed();
+                    },
+                  ),
+                  const SizedBox(height: 16),
+                  if (inputMode != 'items')
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: TextFormField(
+                            controller: amount,
+                            style: Theme.of(context).textTheme.displaySmall,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
+                            inputFormatters: [
+                              TextInputFormatter.withFunction(
+                                (old, next) =>
+                                    RegExp(r'^[0-9]{0,12}(?:[.,][0-9]{0,6})?$')
+                                        .hasMatch(next.text)
+                                    ? next
+                                    : old,
+                              ),
+                              LengthLimitingTextInputFormatter(19),
+                            ],
+                            decoration: const InputDecoration(
+                              labelText: 'Сумма',
+                              hintText: '0',
+                            ),
+                            onChanged: (_) => changed(),
+                            validator: (v) {
+                              try {
+                                positiveDecimal(v!);
+                                return null;
+                              } catch (_) {
+                                return 'Сумма должна быть больше нуля';
+                              }
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        OutlinedButton(
+                          onPressed: () async {
+                            final value = await chooseCurrency(
+                              context,
+                              selected: currency,
+                            );
+                            if (value != null) {
+                              currency = value;
+                              rate.clear();
+                              changed();
+                            }
+                          },
+                          child: Text(currency),
+                        ),
+                      ],
+                    ),
+                  if (inputMode == 'items') ...[
+                    for (var index = 0; index < items.length; index++)
+                      Card(
+                        clipBehavior: Clip.antiAlias,
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: UiText('Позиция ${index + 1}'),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Удалить позицию',
+                                    onPressed: () {
+                                      items.removeAt(index);
+                                      changed();
+                                    },
+                                    icon: const Icon(Icons.close),
+                                  ),
+                                ],
+                              ),
+                              TextFormField(
+                                key: ValueKey('${items[index]['id']}-comment'),
+                                initialValue: items[index]['comment'],
+                                maxLength: 200,
+                                decoration: const InputDecoration(
+                                  labelText: 'Товар / комментарий',
+                                ),
+                                onChanged: (v) {
+                                  items[index]['comment'] = v;
+                                  changed();
+                                },
+                              ),
+                              TextFormField(
+                                key: ValueKey('${items[index]['id']}-amount'),
+                                initialValue: items[index]['amount'],
+                                maxLength: 19,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                      decimal: true,
+                                    ),
+                                decoration: const InputDecoration(
+                                  labelText: 'Стоимость',
+                                ),
+                                onChanged: (v) {
+                                  items[index]['amount'] = v;
+                                  changed();
+                                },
+                              ),
+                              Wrap(
+                                spacing: 6,
+                                children: [
+                                  for (final person in people)
+                                    FilterChip(
+                                      label: Text(person.name),
+                                      selected:
+                                          (items[index]['participant_ids']
+                                                  as List)
+                                              .contains(person.id),
+                                      onSelected: (v) {
+                                        final ids = List<String>.from(
+                                          items[index]['participant_ids'],
+                                        );
+                                        v
+                                            ? ids.add(person.id)
+                                            : ids.remove(person.id);
+                                        items[index]['participant_ids'] = ids;
+                                        changed();
+                                      },
+                                    ),
+                                ],
+                              ),
+                              TextFormField(
+                                key: ValueKey('${items[index]['id']}-note'),
+                                initialValue: items[index]['note'],
+                                maxLength: 2000,
+                                decoration: const InputDecoration(
+                                  labelText: 'Заметка',
+                                ),
+                                onChanged: (v) {
+                                  items[index]['note'] = v;
+                                  changed();
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ActionButton(
+                      'Добавить позицию',
+                      secondary: true,
+                      onPressed: items.length >= 100
+                          ? null
+                          : () async {
+                              items.add({
+                                'id': const Uuid().v4(),
+                                'comment': '',
+                                'amount': '',
+                                'note': '',
+                                'participant_ids': participants.toList(),
+                              });
+                              changed();
+                            },
+                    ),
+                    OutlinedButton(
+                      onPressed: () async {
+                        final value = await chooseCurrency(
+                          context,
+                          selected: currency,
+                        );
+                        if (value != null) {
+                          currency = value;
+                          changed();
+                        }
+                      },
+                      child: Text(currency),
+                    ),
+                    UiText(
+                      'Итого: ${money(items.fold<Decimal>(Decimal.zero, (sum, row) => sum + (Decimal.tryParse(normalizeDecimal(row['amount'].toString())) ?? Decimal.zero)), currency)}',
+                    ),
+                  ],
+                  if (inputMode == 'allocation') ...[
+                    for (final person in people.where(
+                      (p) => participants.contains(p.id),
+                    ))
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
                         child: TextFormField(
-                          controller: amount,
-                          style: Theme.of(context).textTheme.displaySmall,
+                          key: ValueKey('share-${person.id}'),
+                          initialValue: shares[person.id] ?? '',
+                          maxLength: 19,
                           keyboardType: const TextInputType.numberWithOptions(
                             decimal: true,
                           ),
-                          inputFormatters: [
-                            FilteringTextInputFormatter.allow(
-                              RegExp(r'[0-9.,]'),
-                            ),
-                          ],
-                          decoration: const InputDecoration(
-                            hintText: '0',
-                            filled: false,
-                            border: InputBorder.none,
-                            enabledBorder: InputBorder.none,
-                          ),
-                          onChanged: (_) => changed(),
-                          validator: (v) {
-                            try {
-                              positiveDecimal(v!);
-                              return null;
-                            } catch (_) {
-                              return 'Сумма должна быть больше нуля';
-                            }
+                          decoration: InputDecoration(labelText: person.name),
+                          onChanged: (v) {
+                            shares[person.id] = v;
+                            changed();
                           },
                         ),
                       ),
-                      const SizedBox(width: 12),
-                      OutlinedButton(
-                        onPressed: () async {
-                          final value = await chooseCurrency(
-                            context,
-                            selected: currency,
-                          );
-                          if (value != null) {
-                            currency = value;
-                            rate.clear();
-                            changed();
-                          }
-                        },
-                        child: Text(currency),
-                      ),
-                    ],
-                  ),
+                  ],
                   Text(
                     estimate == null
                         ? 'Итог будет дополнен после получения курса'
@@ -517,7 +896,7 @@ class _ExpenseFormState extends ConsumerState<ExpenseForm> {
                         if (mounted) setState(() {});
                       },
                       icon: const Icon(Icons.add, size: 18),
-                      label: const Text('Своя категория'),
+                      label: const UiText('Своя категория'),
                     ),
                   ),
                   FormFieldLabel(
@@ -551,7 +930,7 @@ class _ExpenseFormState extends ConsumerState<ExpenseForm> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         if (people.isEmpty)
-                          const Text(
+                          const UiText(
                             'Пока нет участников. Их можно добавить в поездке.',
                             style: TextStyle(color: AppColors.muted),
                           ),
@@ -561,7 +940,7 @@ class _ExpenseFormState extends ConsumerState<ExpenseForm> {
                           children: [
                             if (people.isNotEmpty)
                               FilterChip(
-                                label: const Text('Все'),
+                                label: const UiText('Все'),
                                 selected: people.every(
                                   (p) => participants.contains(p.id),
                                 ),
@@ -592,7 +971,7 @@ class _ExpenseFormState extends ConsumerState<ExpenseForm> {
                           ],
                         ),
                         if (people.isNotEmpty && participants.isEmpty)
-                          const Text(
+                          const UiText(
                             'Выберите хотя бы одного участника',
                             style: TextStyle(
                               color: AppColors.danger,
@@ -607,8 +986,8 @@ class _ExpenseFormState extends ConsumerState<ExpenseForm> {
                       'Курс',
                       child: SegmentedButton<bool>(
                         segments: const [
-                          ButtonSegment(value: false, label: Text('Авто')),
-                          ButtonSegment(value: true, label: Text('Мой курс')),
+                          ButtonSegment(value: false, label: UiText('Авто')),
+                          ButtonSegment(value: true, label: UiText('Мой курс')),
                         ],
                         selected: {manual},
                         onSelectionChanged: (v) {
@@ -678,88 +1057,70 @@ class _ExpenseFormState extends ConsumerState<ExpenseForm> {
                       onChanged: (_) => changed(),
                     ),
                   ),
+                  if (currency != base) ...[
+                    const Heading('Курс из обмена'),
+                    for (final exchange
+                        in s.ledger
+                            .of('exchange', tripId: trip.id)
+                            .where(
+                              (e) =>
+                                  e.text('to_currency') == currency &&
+                                  e
+                                          .text('exchange_date')
+                                          .compareTo(isoDate(date)) <=
+                                      0,
+                            ))
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${dateLabel(exchange.text('exchange_date'))} · остаток ${exchangeRemaining(s.ledger, exchange, exclude: widget.id)} $currency',
+                            ),
+                          ),
+                          SizedBox(
+                            width: 120,
+                            child: TextFormField(
+                              key: ValueKey('exchange-${exchange.id}'),
+                              initialValue: exchangeParts[exchange.id] ?? '',
+                              maxLength: 19,
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                    decimal: true,
+                                  ),
+                              decoration: const InputDecoration(
+                                labelText: 'Сумма',
+                              ),
+                              onChanged: (v) {
+                                if (v.trim().isEmpty) {
+                                  exchangeParts.remove(exchange.id);
+                                } else {
+                                  exchangeParts[exchange.id] = v;
+                                }
+                                changed();
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                    TextButton(
+                      onPressed: () async {
+                        await context.push('/trips/${trip.id}/exchanges');
+                      },
+                      child: const UiText('Журнал обменов'),
+                    ),
+                  ],
                   ActionButton(
                     widget.id == null
                         ? 'Сохранить расход'
                         : 'Сохранить изменения',
-                    onPressed: () async {
-                      if (!form.currentState!.validate() ||
-                          people.isNotEmpty && participants.isEmpty) {
-                        return;
-                      }
-                      if (isoDate(date).compareTo(isoDate(tripToday(trip))) >
-                          0) {
-                        throw const FormatException(
-                          'Дата расхода не может быть в будущем',
-                        );
-                      }
-                      final parsed = positiveDecimal(amount.text);
-                      if (parsed.scale > currencyPrecision(currency)) {
-                        throw FormatException(
-                          'В валюте $currency допустимо знаков после запятой: ${currencyPrecision(currency)}',
-                        );
-                      }
-                      final normalized = parsed.toString();
-                      final sameFinancial =
-                          original != null &&
-                          normalized ==
-                              Decimal.parse(original!.text('amount'))
-                                  .toString() &&
-                          currency == original!.text('currency') &&
-                          isoDate(date) == original!.text('expense_date') &&
-                          manual == (original!.text('rate_mode') == 'manual') &&
-                          (!manual ||
-                              normalizeDecimal(rate.text) ==
-                                  normalizeDecimal(original!.text('rate')));
-                      final hasQuote =
-                          quote != null &&
-                          DateTime.parse(quote!['expires_at'])
-                              .isAfter(DateTime.now().toUtc());
-                      final data = <String, dynamic>{
-                        if (!sameFinancial) ...{
-                          'amount': normalized,
-                          'currency': currency,
-                          'rate_mode': currency == base
-                              ? 'pending'
-                              : manual
-                              ? 'manual'
-                              : hasQuote
-                              ? 'auto'
-                              : 'pending',
-                          if (currency != base && manual)
-                            'rate': positiveRate(rate.text).toString(),
-                          if (currency != base && !manual && hasQuote)
-                            'quote_id': quote!['id'],
-                        },
-                        'category_id': category,
-                        'expense_date': isoDate(date),
-                        'note': note.text.trim(),
-                        if (original == null ||
-                            participants.length !=
-                                original!.participants.length ||
-                            !participants.containsAll(original!.participants))
-                          'participant_ids': participants.toList(),
-                      };
-                      draftTimer?.cancel();
-                      await ref
-                          .read(ledgerProvider.notifier)
-                          .save(
-                            'expense',
-                            data,
-                            id: widget.id,
-                            tripId: trip.id,
-                          );
-                      await ref
-                          .read(ledgerProvider.notifier)
-                          .removePreference(
-                            'draft:${widget.tripId}:${widget.id ?? 'new'}',
-                          );
-                      if (mounted) {
-                        setState(() => dirty = false);
-                        this.context.go('/trips/${trip.id}/expenses');
-                      }
-                    },
+                    onPressed: () => saveExpense(),
                   ),
+                  if (widget.id == null)
+                    ActionButton(
+                      'Сохранить и добавить ещё',
+                      secondary: true,
+                      onPressed: () => saveExpense(again: true),
+                    ),
                 ],
               ),
             ),
@@ -825,9 +1186,8 @@ class _EntityFormState extends ConsumerState<EntityForm> {
                     maxLength: 100,
                     textCapitalization: TextCapitalization.words,
                     validator: (v) {
-                      if (v == null || v.trim().isEmpty) {
-                        return 'Обязательное поле';
-                      }
+                      final invalid = validateName(v, personal: participant);
+                      if (invalid != null) return invalid;
                       if (!participant &&
                           ledger
                               .of('category', includeArchived: true)
@@ -835,7 +1195,7 @@ class _EntityFormState extends ConsumerState<EntityForm> {
                                 (c) =>
                                     c.id != record?.id &&
                                     c.name.toLowerCase() ==
-                                        v.trim().toLowerCase(),
+                                        v!.trim().toLowerCase(),
                               )) {
                         return 'Такая категория уже есть';
                       }
@@ -848,11 +1208,9 @@ class _EntityFormState extends ConsumerState<EntityForm> {
                     'Фамилия',
                     child: TextFormField(
                       controller: last,
-                      maxLength: 100,
+                      maxLength: 80,
                       textCapitalization: TextCapitalization.words,
-                      validator: (v) => v == null || v.trim().isEmpty
-                          ? 'Укажите фамилию'
-                          : null,
+                      validator: (v) => validateName(v, personal: true),
                     ),
                   )
                 else ...[
@@ -925,7 +1283,9 @@ class _EntityFormState extends ConsumerState<EntityForm> {
                             : 'Создать категорию')
                       : 'Сохранить',
                   onPressed: () async {
-                    if (!form.currentState!.validate()) return;
+                    if (!form.currentState!.validate()) {
+                      throw const FormatException('Проверьте выделенные поля');
+                    }
                     await ref
                         .read(ledgerProvider.notifier)
                         .save(

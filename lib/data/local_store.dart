@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:decimal/decimal.dart';
+
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
@@ -93,7 +95,14 @@ class LocalStore implements TravelRepository {
               patch.containsKey('currency') ||
               patch.containsKey('rate_mode'))) {
         old['converted_amount'] = null;
+        old.remove('participant_shares');
         if (patch['rate_mode'] != 'manual') old['rate'] = null;
+      }
+      if (row['entity'] == 'expense' &&
+          (patch.containsKey('allocations') ||
+              patch.containsKey('items') ||
+              patch.containsKey('participant_ids'))) {
+        old.remove('participant_shares');
       }
       map[key] = TravelRecord(row['entity'] as String, {
         ...old,
@@ -109,6 +118,40 @@ class LocalStore implements TravelRepository {
       final trip = map['trip:${r.text('trip_id')}'];
       final base =
           trip?.text('base_currency', 'RUB') ?? r.text('base_currency', 'RUB');
+      if (r.text('rate_mode') == 'exchange' && r.converted == null) {
+        var total = Decimal.zero;
+        var complete = true;
+        for (final part in rowsOf(r, 'exchange_parts')) {
+          final exchange = map['exchange:${part['exchange_id']}'];
+          if (exchange == null) {
+            complete = false;
+            break;
+          }
+          final baseRate = exchange.text('from_currency') == base
+              ? Decimal.one
+              : Decimal.tryParse(exchange.text('base_rate'));
+          if (baseRate == null) {
+            complete = false;
+            break;
+          }
+          total +=
+              (Decimal.parse(part['amount'].toString()) *
+                      Decimal.parse(exchange.text('from_amount')) *
+                      baseRate /
+                      Decimal.parse(exchange.text('to_amount')))
+                  .toDecimal(scaleOnInfinitePrecision: 15);
+        }
+        if (complete) {
+          map[entry.key] = TravelRecord('expense', {
+            ...r.data,
+            'base_currency': base,
+            'converted_amount': total
+                .round(scale: currencyPrecision(base))
+                .toString(),
+          });
+        }
+        continue;
+      }
       final rate = r.text('currency') == base ? '1' : r.text('rate');
       if (r.data['converted_amount'] == null &&
           rate.isNotEmpty &&

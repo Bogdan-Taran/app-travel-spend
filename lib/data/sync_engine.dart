@@ -23,7 +23,7 @@ class SyncEngine {
         'outbox',
         where: 'owner=?',
         whereArgs: [owner],
-        orderBy: 'seq',
+        orderBy: "CASE entity WHEN 'trip' THEN 0 WHEN 'category' THEN 1 WHEN 'participant' THEN 2 WHEN 'exchange_preference' THEN 3 WHEN 'exchange' THEN 4 WHEN 'expense' THEN 5 ELSE 6 END, seq",
       );
       final blocked = <String>{};
       for (final row in rows) {

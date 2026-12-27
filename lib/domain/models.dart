@@ -64,7 +64,10 @@ String normalizeDecimal(String value) =>
     value.trim().replaceAll(' ', '').replaceAll(',', '.');
 Decimal positiveDecimal(String value) {
   final parsed = Decimal.tryParse(normalizeDecimal(value));
-  if (parsed == null || parsed <= Decimal.zero || parsed.scale > 6) {
+  if (!RegExp(r'^[0-9]{1,12}(?:[.,][0-9]{1,6})?$').hasMatch(value.trim()) ||
+      parsed == null ||
+      parsed <= Decimal.zero ||
+      parsed.scale > 6) {
     throw const FormatException(
       'Введите положительное число, до 6 знаков после запятой',
     );
@@ -168,3 +171,111 @@ Decimal positiveRate(String value) {
   }
   return parsed;
 }
+
+String? validateName(String? value, {bool personal = false}) {
+  final name = value?.trim() ?? '';
+  if (name.isEmpty) return 'Обязательное поле';
+  final pattern = personal
+      ? r"^[\p{L}\p{M}]+(?:[ '’-][\p{L}\p{M}]+)*$"
+      : r"^[\p{L}\p{M}\p{Nd}]+(?:[ '’-][\p{L}\p{M}\p{Nd}]+)*$";
+  if (name.length > (personal ? 80 : 100) ||
+      !RegExp(pattern, unicode: true).hasMatch(name) ||
+      !RegExp(
+        personal ? r'\p{L}' : r'[\p{L}\p{Nd}]',
+        unicode: true,
+      ).hasMatch(name)) {
+    return 'Допустимы буквы${personal ? '' : ', цифры'}, одиночные пробелы, дефис и апостроф';
+  }
+  return null;
+}
+
+List<Json> rowsOf(TravelRecord? record, String field) =>
+    (record?.data[field] as List? ?? [])
+        .map((row) => Map<String, dynamic>.from(row as Map))
+        .toList();
+Decimal sumExpenses(Iterable<TravelRecord> expenses) => expenses.fold(
+  Decimal.zero,
+  (sum, e) => sum + (e.converted ?? Decimal.zero),
+);
+Map<String, Decimal> expenseShares(TravelRecord expense) {
+  final total = expense.converted;
+  if (total == null) return {};
+  final remote = expense.data['participant_shares'];
+  if (remote is Map) {
+    return {
+      for (final entry in remote.entries)
+        entry.key.toString(): Decimal.parse(entry.value.toString()),
+    };
+  }
+  final weights = <String, Decimal>{};
+  void add(String id, Decimal value) {
+    weights[id] = (weights[id] ?? Decimal.zero) + value;
+  }
+
+  void split(List<String> ids, Decimal value) {
+    final people = ids.isEmpty ? [''] : ids;
+    final weight = (value / Decimal.fromInt(people.length)).toDecimal(
+      scaleOnInfinitePrecision: 18,
+    );
+    for (final person in people) {
+      add(person, weight);
+    }
+  }
+
+  final mode = expense.text('input_mode', 'simple');
+  if (mode == 'allocation') {
+    for (final row in rowsOf(expense, 'allocations')) {
+      add(
+        row['participant_id'].toString(),
+        Decimal.parse(row['amount'].toString()),
+      );
+    }
+  } else if (mode == 'items') {
+    for (final row in rowsOf(expense, 'items')) {
+      split(
+        List<String>.from(row['participant_ids'] ?? []),
+        Decimal.parse(row['amount'].toString()),
+      );
+    }
+  } else {
+    split(
+      expense.participants,
+      Decimal.tryParse(expense.text('amount')) ?? total,
+    );
+  }
+  weights.removeWhere((key, value) => value <= Decimal.zero);
+  if (weights.isEmpty) return {};
+  final precision = currencyPrecision(expense.text('base_currency', 'RUB'));
+  final unit = Decimal.parse(
+    precision == 0 ? '1' : '0.${List.filled(precision - 1, '0').join()}1',
+  );
+  final sum = weights.values.fold(Decimal.zero, (a, b) => a + b);
+  final exact = {
+    for (final row in weights.entries)
+      row.key: (total * row.value / sum).toDecimal(
+        scaleOnInfinitePrecision: 18,
+      ),
+  };
+  final rounded = {
+    for (final row in exact.entries) row.key: row.value.floor(scale: precision),
+  };
+  var remaining =
+      ((total - rounded.values.fold(Decimal.zero, (a, b) => a + b)) / unit)
+          .toDecimal(scaleOnInfinitePrecision: 0)
+          .toBigInt()
+          .toInt();
+  final order = exact.keys.toList()
+    ..sort((a, b) {
+      final cmp = (exact[b]! - rounded[b]!).compareTo(exact[a]! - rounded[a]!);
+      return cmp == 0 ? a.compareTo(b) : cmp;
+    });
+  for (final key in order) {
+    if (remaining <= 0) break;
+    rounded[key] = rounded[key]! + unit;
+    remaining--;
+  }
+  return rounded;
+}
+
+Decimal shareFor(TravelRecord expense, String id) =>
+    expenseShares(expense)[id] ?? Decimal.zero;

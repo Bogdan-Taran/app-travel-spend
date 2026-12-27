@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:decimal/decimal.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,6 +9,8 @@ import 'package:intl/intl.dart';
 import '../core/theme.dart';
 import '../domain/models.dart';
 import 'view_model.dart';
+import 'preferences.dart';
+import 'cover_page.dart';
 
 const currencyNames = {
   'RUB': 'Российский рубль',
@@ -44,8 +48,10 @@ String money(Object value, [String currency = 'RUB']) {
   return '$integer${parts.length > 1 ? ',${parts[1].padRight(currencyPrecision(currency), '0')}' : ''} ${currency == 'RUB' ? '₽' : currency}';
 }
 
-String dateLabel(String value) =>
-    DateFormat('d MMMM yyyy', 'ru').format(DateTime.parse(value));
+String dateLabel(String value) => DateFormat(
+  'd MMMM yyyy',
+  Intl.defaultLocale ?? 'ru',
+).format(DateTime.parse(value));
 String isoDate(DateTime date) => DateFormat('yyyy-MM-dd').format(date);
 IconData categoryIcon(String key) => switch (key) {
   'plane' || 'flight' => Icons.near_me_outlined,
@@ -116,12 +122,13 @@ class AppPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: Text(title),
+      title: Text(localized(context, title)),
       leading: IconButton(
         tooltip: 'Назад',
         icon: const Icon(Icons.arrow_back),
-        onPressed: () =>
-            context.canPop() ? context.pop() : context.go('/trips'),
+        onPressed: () => Navigator.of(context).canPop()
+            ? Navigator.of(context).maybePop()
+            : context.go('/trips'),
       ),
       actions: actions,
     ),
@@ -140,11 +147,14 @@ class Heading extends StatelessWidget {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(title, style: Theme.of(context).textTheme.headlineMedium),
+        Text(
+          localized(context, title),
+          style: Theme.of(context).textTheme.headlineMedium,
+        ),
         if (subtitle != null) ...[
           const SizedBox(height: 8),
           Text(
-            subtitle!,
+            localized(context, subtitle!),
             style: const TextStyle(color: AppColors.muted, height: 1.6),
           ),
         ],
@@ -212,6 +222,8 @@ class SyncNotice extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(ledgerProvider);
     return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      hoverColor: Colors.transparent,
       onTap: () => context.push('/sync'),
       child: Notice(
         s.syncing
@@ -267,7 +279,12 @@ class _ActionButtonState extends State<ActionButton> {
         else if (widget.icon != null)
           Icon(widget.icon, size: 18),
         if (busy || widget.icon != null) const SizedBox(width: 8),
-        Flexible(child: Text(widget.label, textAlign: TextAlign.center)),
+        Flexible(
+          child: Text(
+            localized(context, widget.label),
+            textAlign: TextAlign.center,
+          ),
+        ),
       ],
     );
     Future<void> press() async {
@@ -279,6 +296,11 @@ class _ActionButtonState extends State<ActionButton> {
         await widget.onPressed!();
       } catch (e) {
         if (mounted) {
+          ScaffoldMessenger.of(this.context).showSnackBar(
+            SnackBar(
+              content: Text(e.toString().replaceFirst('FormatException: ', '')),
+            ),
+          );
           setState(
             () => error = e
                 .toString()
@@ -330,10 +352,15 @@ class MenuTile extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(bottom: 12),
     child: Card(
+      clipBehavior: Clip.antiAlias,
       child: ListTile(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
         leading: Icon(icon, color: AppColors.brand),
-        title: Text(title, style: Theme.of(context).textTheme.titleSmall),
+        title: Text(
+          localized(context, title),
+          style: Theme.of(context).textTheme.titleSmall,
+        ),
         subtitle: subtitle == null
             ? null
             : Text(subtitle!, style: Theme.of(context).textTheme.bodySmall),
@@ -391,7 +418,8 @@ class EmptyState extends StatelessWidget {
   );
 }
 
-class Tropical extends StatelessWidget {
+class Tropical extends ConsumerWidget {
+  final String? tripId;
   final Widget child;
   final double? height;
   final double minHeight;
@@ -400,28 +428,46 @@ class Tropical extends StatelessWidget {
     required this.child,
     this.height,
     this.minHeight = 0,
+    this.tripId,
   });
   @override
-  Widget build(BuildContext context) => Container(
-    height: height,
-    constraints: BoxConstraints(minHeight: minHeight),
-    decoration: const BoxDecoration(
-      image: DecorationImage(
-        image: AssetImage('assets/images/tropical.png'),
-        fit: BoxFit.cover,
-      ),
-    ),
-    child: Container(
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Color(0x60142238), Color(0x10142238)],
+  Widget build(BuildContext context, WidgetRef ref) {
+    final cover = tripId == null
+        ? 'thailand'
+        : ref.watch(ledgerProvider).ledger.find(tripId!)?.text('cover_id') ??
+              '';
+    return FutureBuilder<String?>(
+      future: tripId == null
+          ? null
+          : ref.read(ledgerProvider.notifier).coverPhoto(tripId!),
+      builder: (context, snapshot) => Container(
+        height: height,
+        constraints: BoxConstraints(minHeight: minHeight),
+        decoration: BoxDecoration(
+          image: DecorationImage(
+            image: snapshot.data == null
+                ? AssetImage(
+                    coverCatalog.containsKey(cover)
+                        ? coverAsset(cover)
+                        : 'assets/images/tropical.png',
+                  )
+                : MemoryImage(base64Decode(snapshot.data!)),
+            fit: BoxFit.cover,
+          ),
+        ),
+        child: Container(
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0x60142238), Color(0x10142238)],
+            ),
+          ),
+          child: child,
         ),
       ),
-      child: child,
-    ),
-  );
+    );
+  }
 }
 
 class Brand extends StatelessWidget {
@@ -455,10 +501,10 @@ class FormFieldLabel extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          label,
-          style: const TextStyle(
+          localized(context, label),
+          style: TextStyle(
             fontSize: 12,
-            color: AppColors.muted,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
             fontWeight: FontWeight.w500,
           ),
         ),
@@ -493,7 +539,7 @@ Future<bool> confirmAction(
           const SizedBox(height: 12),
           OutlinedButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Отмена'),
+            child: const UiText('Отмена'),
           ),
         ],
       ),

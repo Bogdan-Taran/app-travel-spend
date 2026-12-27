@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../core/theme.dart';
 import 'view_model.dart';
 import 'widgets.dart';
+import 'preferences.dart';
 
 Future<void> enterApp(BuildContext context) async {
   await (await SharedPreferences.getInstance()).setBool('started', true);
@@ -72,7 +73,7 @@ class _AuthPageState extends ConsumerState<AuthPage> {
             },
           ),
           const SizedBox(height: 12),
-          const Text(
+          const UiText(
             'TravelSpend · Личные путешествия',
             textAlign: TextAlign.center,
             style: TextStyle(color: AppColors.muted, fontSize: 12),
@@ -196,7 +197,7 @@ class _AuthPageState extends ConsumerState<AuthPage> {
           ),
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 8),
-            child: Text(
+            child: UiText(
               'или',
               textAlign: TextAlign.center,
               style: TextStyle(color: AppColors.muted),
@@ -226,7 +227,7 @@ class _AuthPageState extends ConsumerState<AuthPage> {
             },
           ),
           if (register)
-            const Text(
+            const UiText(
               'Пароль хранится в защищённом виде.\nИмена участников не требуют аккаунтов.',
               style: TextStyle(color: AppColors.muted, fontSize: 12),
             ),
@@ -258,7 +259,7 @@ class _AuthPageState extends ConsumerState<AuthPage> {
               ),
               if (desktop) ...[
                 const SizedBox(height: 24),
-                const Text(
+                const UiText(
                   'Все расходы, валюты и участники\nв одном путешествии. Даже без сети.',
                   style: TextStyle(color: Colors.white, height: 1.6),
                 ),

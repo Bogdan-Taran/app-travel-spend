@@ -19,65 +19,74 @@ abstract final class AppColors {
       focus = Color(0xFF3B5FD5);
 }
 
-ThemeData travelTheme() {
+ThemeData travelTheme({bool dark = false}) {
+  final surface = dark ? const Color(0xFF1B273B) : Colors.white;
+  final ink = dark ? const Color(0xFFF2F5FB) : AppColors.ink;
+  final bg = dark ? const Color(0xFF111827) : AppColors.bg;
+  final muted = dark ? const Color(0xFFA8B5C9) : AppColors.muted;
   final colors = ColorScheme.fromSeed(
     seedColor: AppColors.brand,
     primary: AppColors.brand,
-    surface: Colors.white,
-    onSurface: AppColors.ink,
+    onPrimary: Colors.white,
+    onSurfaceVariant: muted,
+    surface: surface,
+    onSurface: ink,
+    brightness: dark ? Brightness.dark : Brightness.light,
     error: AppColors.danger,
   );
   final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(14));
   return ThemeData(
     useMaterial3: true,
     fontFamily: 'Roboto',
+    fontFamilyFallback: const ['NotoSansThai', 'NotoSansSC'],
     colorScheme: colors,
-    scaffoldBackgroundColor: AppColors.bg,
+    scaffoldBackgroundColor: bg,
     visualDensity: VisualDensity.standard,
-    textTheme: const TextTheme(
+    textTheme: TextTheme(
       displaySmall: TextStyle(
         fontSize: 32,
         height: 1.25,
         fontWeight: FontWeight.w800,
-        color: AppColors.ink,
+        color: ink,
       ),
       headlineMedium: TextStyle(
         fontSize: 24,
         height: 1.33,
         fontWeight: FontWeight.w700,
-        color: AppColors.ink,
+        color: ink,
       ),
       titleLarge: TextStyle(
         fontSize: 20,
         height: 1.3,
         fontWeight: FontWeight.w700,
-        color: AppColors.ink,
+        color: ink,
       ),
       titleMedium: TextStyle(
         fontSize: 16,
         height: 1.4,
         fontWeight: FontWeight.w600,
-        color: AppColors.ink,
+        color: ink,
       ),
-      bodyMedium: TextStyle(fontSize: 14, height: 1.55, color: AppColors.ink),
-      bodySmall: TextStyle(fontSize: 12, height: 1.5, color: AppColors.muted),
+      bodyMedium: TextStyle(fontSize: 14, height: 1.55, color: ink),
+      bodySmall: TextStyle(fontSize: 12, height: 1.5, color: muted),
     ),
-    appBarTheme: const AppBarTheme(
-      backgroundColor: AppColors.bg,
-      foregroundColor: AppColors.ink,
+    appBarTheme: AppBarTheme(
+      backgroundColor: bg,
+      foregroundColor: ink,
       scrolledUnderElevation: 0,
       centerTitle: false,
       titleTextStyle: TextStyle(
         fontFamily: 'Roboto',
         fontSize: 20,
         fontWeight: FontWeight.w700,
-        color: AppColors.ink,
+        color: ink,
       ),
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: ButtonStyle(
         minimumSize: const WidgetStatePropertyAll(Size(48, 52)),
         shape: WidgetStatePropertyAll(shape),
+        foregroundColor: const WidgetStatePropertyAll(Colors.white),
         textStyle: const WidgetStatePropertyAll(
           TextStyle(
             fontFamily: 'Roboto',
@@ -93,17 +102,31 @@ ThemeData travelTheme() {
         }),
       ),
     ),
+    segmentedButtonTheme: SegmentedButtonThemeData(
+      style: ButtonStyle(
+        shape: WidgetStatePropertyAll(shape),
+        backgroundColor: WidgetStateProperty.resolveWith(
+          (states) =>
+              states.contains(WidgetState.selected) ? AppColors.brand : surface,
+        ),
+        foregroundColor: WidgetStateProperty.resolveWith(
+          (states) =>
+              states.contains(WidgetState.selected) ? Colors.white : ink,
+        ),
+      ),
+    ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
         minimumSize: const Size(48, 52),
         shape: shape,
+        foregroundColor: dark ? const Color(0xFFFF78BA) : AppColors.brand,
         side: const BorderSide(color: AppColors.border),
         textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
       ),
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
-      fillColor: Colors.white,
+      fillColor: surface,
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
@@ -120,20 +143,22 @@ ThemeData travelTheme() {
       errorMaxLines: 3,
     ),
     cardTheme: CardThemeData(
-      color: Colors.white,
+      color: surface,
       elevation: 0,
+      shadowColor: Colors.transparent,
+      clipBehavior: Clip.antiAlias,
       margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
     ),
     chipTheme: ChipThemeData(
-      backgroundColor: Colors.white,
+      backgroundColor: surface,
       selectedColor: AppColors.brand,
       side: const BorderSide(color: AppColors.border),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
     ),
-    navigationBarTheme: const NavigationBarThemeData(
-      backgroundColor: Colors.white,
+    navigationBarTheme: NavigationBarThemeData(
+      backgroundColor: surface,
       indicatorColor: AppColors.blush,
       labelTextStyle: WidgetStatePropertyAll(
         TextStyle(fontFamily: 'Roboto', fontSize: 12),

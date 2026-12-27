@@ -41,6 +41,8 @@ final fixture = LedgerSnapshot([
 
 class LayoutVM extends TravelViewModel {
   @override
+  Future<String?> coverPhoto(String trip) async => null;
+  @override
   TravelState build() => TravelState(ready: true, ledger: fixture);
 }
 

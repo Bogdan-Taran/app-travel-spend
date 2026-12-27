@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
+import 'package:intl/date_symbol_data_local.dart';
 
 import 'domain/models.dart';
 
@@ -21,6 +23,7 @@ Future<void> main() async {
   GoRouter.optionURLReflectsImperativeAPIs = true;
   tz.initializeTimeZones();
   try {
+    await initializeDateFormatting();
     CurrencyCatalog.values = Map<String, dynamic>.from(
       jsonDecode(await rootBundle.loadString('assets/data/currencies.json'))
           as Map,
@@ -71,12 +74,27 @@ class TravelSpendApp extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final state = ref.watch(ledgerProvider);
+    Intl.defaultLocale = state.language;
     return MaterialApp.router(
       title: 'TravelSpend',
       debugShowCheckedModeBanner: false,
       theme: travelTheme(),
-      locale: const Locale('ru'),
-      supportedLocales: const [Locale('ru')],
+      locale: Locale(state.language),
+      supportedLocales: const [
+        Locale('ru'),
+        Locale('en'),
+        Locale('th'),
+        Locale('es'),
+        Locale('zh'),
+        Locale('de'),
+        Locale('fr'),
+      ],
+      darkTheme: travelTheme(dark: true),
+      themeMode: state.theme == 'dark'
+          ? ThemeMode.dark
+          : state.theme == 'light'
+          ? ThemeMode.light
+          : ThemeMode.system,
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       routerConfig: router,
       builder: (ctx, child) => state.ready

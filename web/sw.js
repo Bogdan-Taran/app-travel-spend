@@ -4,7 +4,8 @@ const CACHE = 'travelspend-shell-' + VERSION;
 self.addEventListener('install', event => event.waitUntil((async () => {
   const manifest = await (await fetch(new URL('offline-manifest.json', self.registration.scope), {cache:'no-store'})).json();
   const cache = await caches.open(CACHE);
-  await cache.addAll(manifest.files.map(file => new URL(file,self.registration.scope).href));
+  const files = manifest.files.filter(file => !file.split('/').some(part => part.startsWith('.')));
+  await cache.addAll(files.map(file => new URL(file, self.registration.scope).href));
   await self.skipWaiting();
 })()));
 self.addEventListener('activate', event => event.waitUntil((async () => {

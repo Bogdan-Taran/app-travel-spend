@@ -8,6 +8,7 @@ import '../domain/models.dart';
 import 'forms.dart';
 import 'view_model.dart';
 import 'widgets.dart';
+import 'preferences.dart';
 
 const tabs = ['overview', 'expenses', 'analytics', 'participants'];
 const tabNames = ['Обзор', 'Расходы', 'Аналитика', 'Участники'];
@@ -29,7 +30,16 @@ class TripShell extends ConsumerWidget {
   });
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final trip = ref.watch(ledgerProvider).ledger.find(tripId),
+    final state = ref.watch(ledgerProvider);
+    final icons = state.iconTheme == 'filled'
+        ? [
+            Icons.home,
+            Icons.account_balance_wallet,
+            Icons.bar_chart,
+            Icons.people,
+          ]
+        : tabIcons;
+    final trip = state.ledger.find(tripId),
         width = MediaQuery.sizeOf(context).width,
         index = tabs.indexOf(tab);
     final selected = index < 0 ? 0 : index;
@@ -39,7 +49,7 @@ class TripShell extends ConsumerWidget {
             extended: width >= 1024,
             minWidth: 88,
             minExtendedWidth: 224,
-            backgroundColor: Colors.white,
+            backgroundColor: Theme.of(context).colorScheme.surface,
             selectedIndex: selected,
             onDestinationSelected: go,
             leading: Padding(
@@ -69,13 +79,22 @@ class TripShell extends ConsumerWidget {
             destinations: [
               for (var i = 0; i < tabs.length; i++)
                 NavigationRailDestination(
-                  icon: Icon(tabIcons[i]),
-                  label: Text(tabNames[i]),
+                  icon: Icon(icons[i]),
+                  label: Text(localized(context, tabNames[i])),
                 ),
             ],
           )
         : null;
     return Scaffold(
+      floatingActionButton: tab == 'expenses'
+          ? FloatingActionButton(
+              onPressed: () => context.push('/trips/$tripId/expense/new'),
+              tooltip: localized(context, 'Добавить расход'),
+              backgroundColor: AppColors.brand,
+              foregroundColor: Colors.white,
+              child: const Icon(Icons.add),
+            )
+          : null,
       appBar: AppBar(
         leading: IconButton(
           tooltip: 'Мои путешествия',
@@ -117,8 +136,8 @@ class TripShell extends ConsumerWidget {
               destinations: [
                 for (var i = 0; i < tabs.length; i++)
                   NavigationDestination(
-                    icon: Icon(tabIcons[i]),
-                    label: tabNames[i],
+                    icon: Icon(icons[i]),
+                    label: localized(context, tabNames[i]),
                   ),
               ],
             )
@@ -201,7 +220,7 @@ class TripOverview extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(ledgerProvider), trip = s.ledger.find(tripId);
     if (trip == null) {
-      return const Center(child: Text('Путешествие не найдено'));
+      return const Center(child: UiText('Путешествие не найдено'));
     }
     final expenses = s.ledger.of('expense', tripId: tripId),
         today = isoDate(tripToday(trip)),
@@ -215,6 +234,7 @@ class TripOverview extends ConsumerWidget {
         ClipRRect(
           borderRadius: BorderRadius.circular(22),
           child: Tropical(
+            tripId: trip.id,
             minHeight: 210,
             child: Padding(
               padding: const EdgeInsets.all(24),
@@ -281,7 +301,7 @@ class TripOverview extends ConsumerWidget {
           ),
         const Heading('Сегодня'),
         if (todays.isEmpty)
-          const Text(
+          const UiText(
             'Сегодня пока без расходов',
             style: TextStyle(color: AppColors.muted),
           ),
@@ -425,7 +445,8 @@ class ExpensesPage extends ConsumerStatefulWidget {
 
 class _ExpensesPageState extends ConsumerState<ExpensesPage> {
   String search = '';
-  String? category, currency, participant, selectedExpense;
+  String? currency, selectedExpense;
+  Set<String> categories = {}, participants = {}, checked = {};
   DateTimeRange? range;
   @override
   Widget build(BuildContext context) {
@@ -436,11 +457,14 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
             .of('expense', tripId: trip.id)
             .where(
               (e) =>
-                  e.text('note').toLowerCase().contains(search.toLowerCase()) &&
-                  (category == null || category == e.text('category_id')) &&
+                  ('${e.text('note')} ${rowsOf(e, 'items').map((i) => '${i['comment']} ${i['note']}').join(' ')}')
+                      .toLowerCase()
+                      .contains(search.toLowerCase()) &&
+                  (categories.isEmpty ||
+                      categories.contains(e.text('category_id'))) &&
                   (currency == null || currency == e.text('currency')) &&
-                  (participant == null ||
-                      e.participants.contains(participant)) &&
+                  (participants.isEmpty ||
+                      e.participants.any(participants.contains)) &&
                   (range == null ||
                       e.text('expense_date').compareTo(isoDate(range!.start)) >=
                               0 &&
@@ -456,6 +480,65 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
     final list = PageBody(
       children: [
         const Heading('Расходы'),
+        ActionButton(
+          'Добавить расход',
+          icon: Icons.add,
+          onPressed: () async {
+            context.push('/trips/${trip.id}/expense/new');
+          },
+        ),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                UiText('Итого за период'),
+                Text(
+                  money(
+                    sumExpenses(expenses),
+                    trip.text('base_currency', 'RUB'),
+                  ),
+                  style: Theme.of(context).textTheme.headlineMedium,
+                ),
+                if (s.ledger.of('participant', tripId: trip.id).isNotEmpty)
+                  UiText(
+                    'На одного участника: ${money((sumExpenses(expenses) / Decimal.fromInt(s.ledger.of('participant', tripId: trip.id).length)).toDecimal(scaleOnInfinitePrecision: 6), trip.text('base_currency', 'RUB'))}',
+                  ),
+                if (expenses.any((e) => e.converted == null))
+                  const UiText('Итог неполный: ожидается курс'),
+                if (checked.isNotEmpty)
+                  UiText(
+                    'Выбрано ${checked.length}: ${money(sumExpenses(expenses.where((e) => checked.contains(e.id))), trip.text('base_currency', 'RUB'))}',
+                  ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+          icon: const Icon(Icons.calendar_today_outlined),
+          label: Text(
+            range == null
+                ? 'Выбрать один день'
+                : dateLabel(isoDate(range!.start)),
+          ),
+          onPressed: () async {
+            final day = await showDatePicker(
+              context: context,
+              firstDate: DateTime(2000),
+              lastDate: DateTime(2100),
+              initialDate: range?.start ?? DateTime.now(),
+            );
+            if (day != null) {
+              setState(() {
+                range = DateTimeRange(start: day, end: day);
+                checked.clear();
+              });
+            }
+          },
+        ),
+
         Row(
           children: [
             Expanded(
@@ -476,20 +559,21 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
           ],
         ),
         const SizedBox(height: 16),
-        if (category != null ||
+        if (categories.isNotEmpty ||
             currency != null ||
-            participant != null ||
+            participants.isNotEmpty ||
             range != null)
           Wrap(
             spacing: 8,
             children: [
               InputChip(
-                label: const Text('Сбросить фильтры'),
+                label: const UiText('Сбросить фильтры'),
                 onDeleted: () => setState(() {
-                  category = null;
+                  categories.clear();
                   currency = null;
-                  participant = null;
+                  participants.clear();
                   range = null;
+                  checked.clear();
                 }),
               ),
             ],
@@ -516,13 +600,28 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
             ),
-          ExpenseTile(
-            expense: expenses[i],
-            trip: trip,
-            ledger: s.ledger,
-            onTap: MediaQuery.sizeOf(context).width >= 1124
-                ? () => setState(() => selectedExpense = expenses[i].id)
-                : null,
+          Row(
+            children: [
+              if (range != null && isoDate(range!.start) == isoDate(range!.end))
+                Checkbox(
+                  value: checked.contains(expenses[i].id),
+                  onChanged: (v) => setState(
+                    () => v == true
+                        ? checked.add(expenses[i].id)
+                        : checked.remove(expenses[i].id),
+                  ),
+                ),
+              Expanded(
+                child: ExpenseTile(
+                  expense: expenses[i],
+                  trip: trip,
+                  ledger: s.ledger,
+                  onTap: MediaQuery.sizeOf(context).width >= 1124
+                      ? () => setState(() => selectedExpense = expenses[i].id)
+                      : null,
+                ),
+              ),
+            ],
           ),
         ],
         const SizedBox(height: 16),
@@ -551,7 +650,7 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
                 children: [
                   const Heading('Детали расхода'),
                   if (selected == null)
-                    const Text(
+                    const UiText(
                       'Выберите расход в списке',
                       style: TextStyle(color: AppColors.muted),
                     )
@@ -611,7 +710,8 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
   }
 
   Future<void> filters(BuildContext context, LedgerSnapshot ledger) async {
-    var c = category, p = participant, cur = currency;
+    var c = {...categories}, p = {...participants};
+    var cur = currency;
     var r = range;
     await showModalBottomSheet<void>(
       context: context,
@@ -651,22 +751,22 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
                   ),
                 ),
                 FormFieldLabel(
-                  'Категория',
-                  child: DropdownButtonFormField<String>(
-                    initialValue: c,
-                    isExpanded: true,
-                    items: [
-                      const DropdownMenuItem(
-                        value: null,
-                        child: Text('Все категории'),
-                      ),
+                  'Категории',
+                  child: Wrap(
+                    spacing: 8,
+                    children: [
                       for (final cat in ledger.of(
                         'category',
                         includeArchived: true,
                       ))
-                        DropdownMenuItem(value: cat.id, child: Text(cat.name)),
+                        FilterChip(
+                          label: Text(cat.name),
+                          selected: c.contains(cat.id),
+                          onSelected: (v) => update(
+                            () => v ? c.add(cat.id) : c.remove(cat.id),
+                          ),
+                        ),
                     ],
-                    onChanged: (v) => update(() => c = v),
                   ),
                 ),
                 FormFieldLabel(
@@ -676,7 +776,7 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
                     items: [
                       const DropdownMenuItem(
                         value: null,
-                        child: Text('Все валюты'),
+                        child: UiText('Все валюты'),
                       ),
                       for (final code
                           in ledger
@@ -689,36 +789,34 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
                   ),
                 ),
                 FormFieldLabel(
-                  'Участник',
-                  child: DropdownButtonFormField<String>(
-                    initialValue: p,
-                    isExpanded: true,
-                    items: [
-                      const DropdownMenuItem(
-                        value: null,
-                        child: Text('Все участники'),
-                      ),
+                  'Участники',
+                  child: Wrap(
+                    spacing: 8,
+                    children: [
                       for (final person in ledger.of(
                         'participant',
                         tripId: widget.tripId,
                         includeArchived: true,
                       ))
-                        DropdownMenuItem(
-                          value: person.id,
-                          child: Text(person.name),
+                        FilterChip(
+                          label: Text(person.name),
+                          selected: p.contains(person.id),
+                          onSelected: (v) => update(
+                            () => v ? p.add(person.id) : p.remove(person.id),
+                          ),
                         ),
                     ],
-                    onChanged: (v) => update(() => p = v),
                   ),
                 ),
                 ActionButton(
                   'Показать расходы',
                   onPressed: () async {
                     setState(() {
-                      category = c;
-                      participant = p;
+                      categories = c;
+                      participants = p;
                       currency = cur;
                       range = r;
+                      checked.clear();
                     });
                     Navigator.pop(ctx);
                   },
@@ -728,10 +826,11 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
                   secondary: true,
                   onPressed: () async {
                     setState(() {
-                      category = null;
-                      participant = null;
+                      categories.clear();
+                      participants.clear();
                       currency = null;
                       range = null;
+                      checked.clear();
                     });
                     Navigator.pop(ctx);
                   },
@@ -756,7 +855,7 @@ class ExpenseDetail extends ConsumerWidget {
     if (expense == null || trip == null) {
       return const AppPage(
         title: 'Детали расхода',
-        body: Center(child: Text('Расход не найден')),
+        body: Center(child: UiText('Расход не найден')),
       );
     }
     final category = s.ledger.find(expense.text('category_id'));
@@ -790,6 +889,30 @@ class ExpenseDetail extends ConsumerWidget {
             icon: Icons.calendar_today_outlined,
             subtitle: 'Дата учёта',
           ),
+          if (rowsOf(expense, 'items').isNotEmpty) ...[
+            const Heading('Чек'),
+            for (final item in rowsOf(expense, 'items'))
+              MenuTile(
+                item['comment'].toString(),
+                icon: Icons.receipt_long_outlined,
+                subtitle:
+                    '${money(item['amount'], expense.text('currency'))} · ${List<String>.from(item['participant_ids'] ?? []).map((id) => s.ledger.find(id)?.name ?? id).join(', ')} ${item['note'] ?? ''}',
+              ),
+          ],
+          if (expense.participants.isNotEmpty) ...[
+            const Heading('Персональные доли'),
+            for (final id in expense.participants)
+              MenuTile(
+                s.ledger.find(id)?.name ?? id,
+                icon: Icons.person_outline,
+                subtitle: expense.converted == null
+                    ? 'Ожидает курса'
+                    : money(
+                        shareFor(expense, id),
+                        trip.text('base_currency', 'RUB'),
+                      ),
+              ),
+          ],
           const Heading('Участники'),
           Wrap(
             spacing: 8,
@@ -814,7 +937,7 @@ class ExpenseDetail extends ConsumerWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
+                  const UiText(
                     'Заметка',
                     style: TextStyle(color: AppColors.muted, fontSize: 12),
                   ),
@@ -898,7 +1021,7 @@ class ParticipantsPage extends ConsumerWidget {
           icon: Icons.info_outline,
         ),
         const Heading('Связанные расходы'),
-        const Text(
+        const UiText(
           'Суммы относятся к полным покупкам. Доли и долги не рассчитываются.',
           style: TextStyle(color: AppColors.muted),
         ),
@@ -958,11 +1081,31 @@ class _AnalyticsPageState extends ConsumerState<AnalyticsPage> {
     return PageBody(
       children: [
         const Heading('Аналитика'),
+        if (ledger
+            .of('participant', tripId: trip.id, includeArchived: true)
+            .isNotEmpty) ...[
+          const Heading('Расходы на путешественника'),
+          for (final p in ledger.of(
+            'participant',
+            tripId: trip.id,
+            includeArchived: true,
+          ))
+            MenuTile(
+              p.name,
+              icon: Icons.person_outline,
+              subtitle:
+                  'Умный итог: ${money(expenses.where((e) => range == null || e.text('expense_date').compareTo(isoDate(range!.start)) >= 0 && e.text('expense_date').compareTo(isoDate(range!.end)) <= 0).fold<Decimal>(Decimal.zero, (sum, e) => sum + shareFor(e, p.id)), base)}',
+            ),
+          if (ledger.of('participant', tripId: trip.id).isNotEmpty)
+            UiText(
+              'Приблизительно: ${money((report.total / Decimal.fromInt(ledger.of('participant', tripId: trip.id).length)).toDecimal(scaleOnInfinitePrecision: 6), base)} на человека',
+            ),
+        ],
         SegmentedButton<String>(
           segments: const [
-            ButtonSegment(value: 'days', label: Text('Дни')),
-            ButtonSegment(value: 'weeks', label: Text('Недели')),
-            ButtonSegment(value: 'categories', label: Text('Категории')),
+            ButtonSegment(value: 'days', label: UiText('Дни')),
+            ButtonSegment(value: 'weeks', label: UiText('Недели')),
+            ButtonSegment(value: 'categories', label: UiText('Категории')),
           ],
           selected: {mode},
           onSelectionChanged: (v) => setState(() => mode = v.first),
@@ -983,9 +1126,23 @@ class _AnalyticsPageState extends ConsumerState<AnalyticsPage> {
                 if (value != null) setState(() => range = value);
               },
             ),
+            ActionChip(
+              label: const UiText('Один день'),
+              onPressed: () async {
+                final day = await showDatePicker(
+                  context: context,
+                  initialDate: range?.start ?? DateTime.now(),
+                  firstDate: DateTime(2000),
+                  lastDate: DateTime.now(),
+                );
+                if (day != null) {
+                  setState(() => range = DateTimeRange(start: day, end: day));
+                }
+              },
+            ),
             if (range != null)
               ActionChip(
-                label: const Text('Сбросить'),
+                label: const UiText('Сбросить'),
                 onPressed: () => setState(() => range = null),
               ),
           ],
